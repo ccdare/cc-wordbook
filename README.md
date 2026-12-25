@@ -27,6 +27,13 @@ python3 -m http.server 4173 -d outputs/kotoba
 
 然后打开 <http://localhost:4173>。
 
+## 正式地址
+
+- 应用：<https://ccdare.github.io/cc-wordbook/>
+- 代码仓库：<https://github.com/ccdare/cc-wordbook>
+
+应用通过 GitHub Pages 免费发布。以后更新 `main` 分支后会自动重新部署。
+
 ## 云端账号
 
 1. 打开词库页面，点击右上角“同步”。
@@ -35,19 +42,13 @@ python3 -m http.server 4173 -d outputs/kotoba
 4. 验证后回到应用登录，本机已有单词会自动与云端合并。
 5. 在另一台设备登录同一账号即可同步。
 
-邮箱验证链接如果因为本地预览地址而跳到空白页，不影响验证结果，回到应用直接登录即可。正式部署到 HTTPS 地址后，可在 Supabase 的 Authentication → URL Configuration 中更新站点地址。
+Supabase 的正式站点地址和邮件回跳地址已经配置为 GitHub Pages 公网地址。
 
 ## 放到 iPhone
 
-iPhone 需要通过 HTTPS 打开才能完整使用离线缓存和主屏幕模式。
-
-最简单的免费发布方式：
-
-1. 在 [Cloudflare Pages](https://pages.cloudflare.com/) 选择直接上传静态文件。
-2. 上传整个 `kotoba` 文件夹。
-3. 发布完成后，用 iPhone Safari 打开生成的 `https://*.pages.dev` 地址。
-4. 点击 Safari 的“分享”，选择“添加到主屏幕”。
-5. **先添加到主屏幕，再从主屏幕里的“CC 的单词本”开始录入。**
+1. 用 iPhone Safari 打开 <https://ccdare.github.io/cc-wordbook/>。
+2. 点击 Safari 的“分享”，选择“添加到主屏幕”。
+3. **先添加到主屏幕，再从主屏幕里的“CC 的单词本”打开并登录。**
 
 不要把单词直接录在临时 Safari 标签页里再安装，因为 iOS 可能把主屏幕应用和 Safari 的本地数据分开。若已经录入，可以先用“备份 → 导出备份”，安装后再导入。
 
