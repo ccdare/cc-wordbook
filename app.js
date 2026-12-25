@@ -9,6 +9,24 @@
   const RUNTIME_SUPABASE_CONFIG_KEY = "kotoba-supabase-config-v1";
   const SUPABASE_SESSION_KEY = "kotoba-supabase-session-v1";
   const DIRECTIONS = ["jpToCn", "cnToJp"];
+  const PARTS_OF_SPEECH = [
+    "名词",
+    "代词",
+    "イ形",
+    "ナ形",
+    "他动",
+    "自动",
+    "一类动词",
+    "二类动词",
+    "三类动词",
+    "副词",
+    "助词",
+    "感叹词",
+    "接续词",
+    "连体词",
+    "接头词",
+    "接尾词",
+  ];
   const DAY_MS = 24 * 60 * 60 * 1000;
   const MINUTE_MS = 60 * 1000;
 
@@ -18,6 +36,7 @@
     view: "review",
     editingId: null,
     reviewDirection: "mixed",
+    reviewMode: "scheduled",
     searchQuery: "",
     session: null,
     modal: null,
@@ -219,6 +238,16 @@
     };
   }
 
+  function normalizePartsOfSpeech(value) {
+    const values = Array.isArray(value)
+      ? value
+      : String(value ?? "")
+          .split(/[、,，]/)
+          .map((item) => item.trim());
+    const selected = new Set(values.map((item) => oneLine(item, 30)));
+    return PARTS_OF_SPEECH.filter((part) => selected.has(part));
+  }
+
   function normalizeWord(rawWord) {
     if (!rawWord || typeof rawWord !== "object") return null;
 
@@ -234,7 +263,11 @@
       id: oneLine(rawWord.id, 100) || uid(),
       term,
       reading: oneLine(rawWord.reading, 160),
+      partOfSpeech: normalizePartsOfSpeech(
+        rawWord.partOfSpeech ?? rawWord.part_of_speech,
+      ),
       meaning,
+      example: multiLine(rawWord.example, 3000),
       notes: multiLine(rawWord.notes, 3000),
       createdAt,
       updatedAt: finiteNumber(rawWord.updatedAt, createdAt),
@@ -744,7 +777,9 @@
         term: "",
         reading: "",
         meaning: "",
+        example: "",
         notes: "",
+        part_of_speech: [],
         cards: {},
         created_at: 0,
         updated_at: record.version,
@@ -758,7 +793,9 @@
       term: record.word.term,
       reading: record.word.reading,
       meaning: record.word.meaning,
+      example: record.word.example,
       notes: record.word.notes,
+      part_of_speech: record.word.partOfSpeech,
       cards: record.word.cards,
       created_at: record.word.createdAt,
       updated_at: record.word.updatedAt,
@@ -835,7 +872,7 @@
 
     try {
       const remoteRows = await supabaseRequest(
-        "/rest/v1/words?select=id,user_id,term,reading,meaning,notes,cards,created_at,updated_at,deleted_at&order=updated_at.asc",
+        "/rest/v1/words?select=id,user_id,term,reading,part_of_speech,meaning,example,notes,cards,created_at,updated_at,deleted_at&order=updated_at.asc",
       );
       if (!Array.isArray(remoteRows)) throw new Error("云端数据格式异常");
 
@@ -957,6 +994,34 @@
     return result;
   }
 
+  function shuffleItems(items) {
+    const result = [...items];
+    for (let index = result.length - 1; index > 0; index -= 1) {
+      const swapIndex = Math.floor(Math.random() * (index + 1));
+      [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
+    }
+    return result;
+  }
+
+  function buildPracticeQueue(words, direction) {
+    const directions = direction === "mixed" ? DIRECTIONS : [direction];
+    const items = words.flatMap((word) =>
+      directions.flatMap((cardDirection) => {
+        const card = word.cards?.[cardDirection];
+        if (!card) return [];
+        return [
+          {
+            wordId: word.id,
+            direction: cardDirection,
+            dueAt: card.dueAt,
+            createdAt: word.createdAt,
+          },
+        ];
+      }),
+    );
+    return shuffleItems(items);
+  }
+
   function getNextDue(words, direction, now = Date.now()) {
     const directions = direction === "mixed" ? DIRECTIONS : [direction];
     const dueTimes = words.flatMap((word) =>
@@ -1043,15 +1108,34 @@
 
   function renderReviewPage() {
     const now = Date.now();
-    const dueQueue = buildDueQueue(state.words, state.reviewDirection, now);
-    const dueWordCount = new Set(dueQueue.map((item) => item.wordId)).size;
-    const newCount = dueQueue.filter((item) => {
+    const isPractice = state.reviewMode === "practice";
+    const scheduledQueue = buildDueQueue(state.words, state.reviewDirection, now);
+    const practiceQueue = isPractice
+      ? buildPracticeQueue(state.words, state.reviewDirection)
+      : [];
+    const queue = isPractice ? practiceQueue : scheduledQueue;
+    const queueWordCount = new Set(queue.map((item) => item.wordId)).size;
+    const newCount = scheduledQueue.filter((item) => {
       const word = state.words.find((entry) => entry.id === item.wordId);
       return word?.cards?.[item.direction]?.reps === 0;
     }).length;
     const reviewedToday = countReviewedToday(state.words, now);
     const knownCount = state.words.filter(isKnownWord).length;
-    const nextDue = dueQueue.length ? null : getNextDue(state.words, state.reviewDirection, now);
+    const nextDue =
+      !isPractice && queue.length === 0
+        ? getNextDue(state.words, state.reviewDirection, now)
+        : null;
+    const heroLabel = isPractice ? "本轮词卡" : "今日待复习";
+    const heroMeta = isPractice
+      ? `${queueWordCount} 个单词 · ${queue.length} 张卡`
+      : `${queueWordCount} 个单词 · ${newCount} 张新卡`;
+    const heroButtonText = isPractice
+      ? queue.length
+        ? "开始背诵"
+        : "词库为空"
+      : queue.length
+        ? "开始复习"
+        : "今日已完成";
 
     const emptyState = `
       <section class="empty-state">
@@ -1074,44 +1158,67 @@
           state.words.length === 0
             ? emptyState
             : `
-              <div class="segmented" role="group" aria-label="复习方向">
-                ${[
-                  ["mixed", "混合"],
-                  ["jpToCn", "日 → 中"],
-                  ["cnToJp", "中 → 日"],
-                ]
-                  .map(
-                    ([value, label]) => `
-                      <button
-                        type="button"
-                        class="segment"
-                        data-direction="${value}"
-                        aria-pressed="${state.reviewDirection === value}"
-                      >${label}</button>
-                    `,
-                  )
-                  .join("")}
+              <div class="review-controls">
+                <div
+                  class="segmented mode-segmented"
+                  role="group"
+                  aria-label="复习模式"
+                >
+                  <button
+                    type="button"
+                    class="segment"
+                    data-review-mode="scheduled"
+                    aria-pressed="${!isPractice}"
+                  >按计划复习</button>
+                  <button
+                    type="button"
+                    class="segment"
+                    data-review-mode="practice"
+                    aria-pressed="${isPractice}"
+                  >反复背诵</button>
+                </div>
+                <div class="segmented" role="group" aria-label="复习方向">
+                  ${[
+                    ["mixed", "混合"],
+                    ["jpToCn", "日 → 中"],
+                    ["cnToJp", "中 → 日"],
+                  ]
+                    .map(
+                      ([value, label]) => `
+                        <button
+                          type="button"
+                          class="segment"
+                          data-direction="${value}"
+                          aria-pressed="${state.reviewDirection === value}"
+                        >${label}</button>
+                      `,
+                    )
+                    .join("")}
+                </div>
               </div>
 
-              <section class="review-hero" aria-label="今日复习">
-                <p class="due-label">今日待复习</p>
+              <section
+                class="review-hero"
+                aria-label="${isPractice ? "反复背诵" : "今日复习"}"
+              >
+                <p class="due-label">${heroLabel}</p>
                 <div class="due-row">
-                  <p class="due-number">${dueQueue.length}<span class="due-unit">张</span></p>
-                  <p class="due-meta">${dueWordCount} 个单词 · ${newCount} 张新卡</p>
+                  <p class="due-number">${queue.length}<span class="due-unit">张</span></p>
+                  <p class="due-meta">${heroMeta}</p>
                 </div>
                 <button
                   type="button"
                   class="primary-button"
                   data-start-review
-                  ${dueQueue.length === 0 ? "disabled" : ""}
+                  ${queue.length === 0 ? "disabled" : ""}
                 >
-                  ${icon(dueQueue.length ? "book-open" : "check", 19)}
-                  <span>${dueQueue.length ? "开始复习" : "今日已完成"}</span>
+                  ${icon(isPractice ? "rotate-ccw" : queue.length ? "book-open" : "check", 19)}
+                  <span>${heroButtonText}</span>
                 </button>
               </section>
 
               ${
-                dueQueue.length === 0 && nextDue
+                nextDue
                   ? `
                     <div class="next-due">
                       ${icon("calendar", 17)}
@@ -1180,6 +1287,10 @@
     if (state.editingId && !editingWord) {
       state.editingId = null;
     }
+    const selectedParts = normalizePartsOfSpeech(editingWord?.partOfSpeech);
+    const posSummary = selectedParts.length
+      ? selectedParts.join("、")
+      : "请选择词性（可多选）";
 
     return `
       <div class="page">
@@ -1226,7 +1337,8 @@
 
           <div class="form-field">
             <label class="field-label" for="readingInput">
-              <span>读音</span>
+              <span>读音（平假名）</span>
+              <span class="required-mark" aria-hidden="true">*</span>
             </label>
             <input
               class="field-input"
@@ -1241,6 +1353,45 @@
               placeholder="例：こもれび"
               value="${escapeHTML(editingWord?.reading ?? "")}"
             />
+          </div>
+
+          <div class="form-field">
+            <span class="field-label" id="posLabel">词性</span>
+            <div class="multi-select" data-pos-select>
+              <button
+                type="button"
+                class="multi-select-trigger"
+                data-pos-trigger
+                aria-labelledby="posLabel"
+                aria-haspopup="true"
+                aria-expanded="false"
+              >
+                <span
+                  class="pos-summary ${selectedParts.length ? "" : "is-placeholder"}"
+                  data-pos-summary
+                  title="${escapeHTML(selectedParts.join("、"))}"
+                >${escapeHTML(posSummary)}</span>
+                ${icon("chevron-down", 18)}
+              </button>
+              <div class="pos-menu" id="posMenu" data-pos-menu hidden>
+                ${PARTS_OF_SPEECH.map((part) => {
+                  const inputId = `pos-${PARTS_OF_SPEECH.indexOf(part)}`;
+                  return `
+                    <label class="pos-option" for="${inputId}">
+                      <input
+                        id="${inputId}"
+                        type="checkbox"
+                        name="partOfSpeech"
+                        value="${part}"
+                        data-pos-option
+                        ${selectedParts.includes(part) ? "checked" : ""}
+                      />
+                      <span>${part}</span>
+                    </label>
+                  `;
+                }).join("")}
+              </div>
+            </div>
           </div>
 
           <div class="form-field">
@@ -1260,8 +1411,22 @@
           </div>
 
           <div class="form-field">
+            <label class="field-label" for="exampleInput">
+              <span>例句</span>
+            </label>
+            <textarea
+              class="field-textarea"
+              id="exampleInput"
+              name="example"
+              rows="3"
+              maxlength="3000"
+              placeholder="例：木々の間から漏れる日の光。"
+            >${escapeHTML(editingWord?.example ?? "")}</textarea>
+          </div>
+
+          <div class="form-field">
             <label class="field-label" for="notesInput">
-              <span>例句与备注</span>
+              <span>备注</span>
             </label>
             <textarea
               class="field-textarea notes"
@@ -1269,7 +1434,7 @@
               name="notes"
               rows="5"
               maxlength="3000"
-              placeholder="例句、易混词、自己的记忆方法……"
+              placeholder="易混词、自己的记忆方法、补充说明……"
             >${escapeHTML(editingWord?.notes ?? "")}</textarea>
           </div>
 
@@ -1303,7 +1468,14 @@
     if (!query) return sorted;
 
     return sorted.filter((word) =>
-      [word.term, word.reading, word.meaning, word.notes].some((value) =>
+      [
+        word.term,
+        word.reading,
+        word.partOfSpeech?.join(" "),
+        word.meaning,
+        word.example,
+        word.notes,
+      ].some((value) =>
         String(value ?? "")
           .toLowerCase()
           .includes(query),
@@ -1351,8 +1523,34 @@
                     </span>
                     <span class="word-meaning">${escapeHTML(word.meaning)}</span>
                     ${
+                      word.partOfSpeech?.length
+                        ? `
+                          <span class="word-tags">
+                            ${word.partOfSpeech
+                              .map((part) => `<span class="pos-chip">${escapeHTML(part)}</span>`)
+                              .join("")}
+                          </span>
+                        `
+                        : ""
+                    }
+                    ${
+                      word.example
+                        ? `
+                          <span class="word-notes">
+                            <span class="word-detail-label">例句</span>
+                            ${escapeHTML(word.example)}
+                          </span>
+                        `
+                        : ""
+                    }
+                    ${
                       word.notes
-                        ? `<span class="word-notes">${escapeHTML(word.notes)}</span>`
+                        ? `
+                          <span class="word-notes">
+                            <span class="word-detail-label">备注</span>
+                            ${escapeHTML(word.notes)}
+                          </span>
+                        `
                         : ""
                     }
                   </span>
@@ -1393,7 +1591,7 @@
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            placeholder="搜索单词、读音或释义"
+            placeholder="搜索单词、读音、词性、释义或例句"
             value="${escapeHTML(state.searchQuery)}"
           />
         </div>
@@ -1480,6 +1678,26 @@
               : ""
           }
           ${
+            word.partOfSpeech?.length
+              ? `
+                <div class="answer-row">
+                  <dt>词性</dt>
+                  <dd>${escapeHTML(word.partOfSpeech.join("、"))}</dd>
+                </div>
+              `
+              : ""
+          }
+          ${
+            word.example
+              ? `
+                <div class="answer-row">
+                  <dt>例句</dt>
+                  <dd>${escapeHTML(word.example)}</dd>
+                </div>
+              `
+              : ""
+          }
+          ${
             word.notes
               ? `
                 <div class="answer-row">
@@ -1504,7 +1722,9 @@
             title="结束复习"
           >${icon("x", 22)}</button>
           <div class="session-title">
-            <span class="session-direction">${directionLabel(item.direction)}</span>
+            <span class="session-direction">
+              ${session.mode === "practice" ? "反复背诵 · " : ""}${directionLabel(item.direction)}
+            </span>
             <span class="session-count">${session.index + 1} / ${session.cards.length}</span>
           </div>
           <span class="session-spacer" aria-hidden="true"></span>
@@ -1580,13 +1800,15 @@
   function renderCompletion() {
     const summary = state.session.summary;
     const total = summary.again + summary.hard + summary.good;
+    const isPractice = state.session.mode === "practice";
+    const wrongCount = state.session.wrongItems?.length || 0;
 
     return `
       <main class="session-screen completion-screen">
         <div class="completion-content">
           <span class="completion-mark">${icon("check", 34)}</span>
           <p class="completion-kicker">本轮完成</p>
-          <h1 class="completion-title">${total} 张已复习</h1>
+          <h1 class="completion-title">${total} 张已${isPractice ? "背诵" : "复习"}</h1>
           <div class="completion-stats">
             <div class="stat">
               <span class="stat-value">${summary.again}</span>
@@ -1601,9 +1823,43 @@
               <span class="stat-label">记住了</span>
             </div>
           </div>
-          <button type="button" class="primary-button" data-session-close>
-            <span>返回复习</span>
-          </button>
+          ${
+            isPractice
+              ? `
+                <div class="completion-actions">
+                  ${
+                    wrongCount
+                      ? `
+                        <button
+                          type="button"
+                          class="primary-button"
+                          data-practice-wrong
+                        >
+                          ${icon("rotate-ccw", 18)}
+                          <span>只重练 ${wrongCount} 张错词卡</span>
+                        </button>
+                      `
+                      : ""
+                  }
+                  <button
+                    type="button"
+                    class="${wrongCount ? "secondary-button" : "primary-button"}"
+                    data-practice-all
+                  >
+                    ${icon("refresh-cw", 18)}
+                    <span>全部再来一轮</span>
+                  </button>
+                  <button type="button" class="text-button" data-session-close>
+                    返回复习
+                  </button>
+                </div>
+              `
+              : `
+                <button type="button" class="primary-button" data-session-close>
+                  <span>返回复习</span>
+                </button>
+              `
+          }
         </div>
       </main>
     `;
@@ -1949,15 +2205,53 @@
     }
   }
 
+  function isHiraganaReading(value) {
+    const compact = String(value ?? "").replace(/[\s\u3000]+/g, "");
+    return compact.length > 0 && /^[ぁ-ゖゝゞー・]+$/u.test(compact);
+  }
+
+  function syncPosSelect(root) {
+    const form = root?.id === "wordForm" ? root : root?.closest?.("#wordForm");
+    if (!form) return;
+    const selected = normalizePartsOfSpeech(
+      [...form.querySelectorAll("[data-pos-option]:checked")].map((input) => input.value),
+    );
+    const summary = form.querySelector("[data-pos-summary]");
+    if (!summary) return;
+    summary.textContent = selected.length ? selected.join("、") : "请选择词性（可多选）";
+    summary.classList.toggle("is-placeholder", selected.length === 0);
+    summary.title = selected.join("、");
+  }
+
+  function closePosMenus(exceptSelect = null) {
+    document.querySelectorAll("[data-pos-select]").forEach((select) => {
+      if (select === exceptSelect) return;
+      const menu = select.querySelector("[data-pos-menu]");
+      const trigger = select.querySelector("[data-pos-trigger]");
+      if (menu) menu.hidden = true;
+      if (trigger) trigger.setAttribute("aria-expanded", "false");
+    });
+  }
+
   async function handleWordSubmit(form) {
     const data = new FormData(form);
     const term = oneLine(data.get("term"), 120);
     const reading = oneLine(data.get("reading"), 160);
+    const partOfSpeech = normalizePartsOfSpeech(data.getAll("partOfSpeech"));
     const meaning = multiLine(data.get("meaning"), 800);
+    const example = multiLine(data.get("example"), 3000);
     const notes = multiLine(data.get("notes"), 3000);
 
     if (!term) {
       showFormError(form, "请填写日语单词。", "term");
+      return;
+    }
+    if (!reading) {
+      showFormError(form, "请填写平假名读音。", "reading");
+      return;
+    }
+    if (!isHiraganaReading(reading)) {
+      showFormError(form, "读音请填写平假名，例如：こもれび。", "reading");
       return;
     }
     if (!meaning) {
@@ -1973,7 +2267,9 @@
     if (existing) {
       existing.term = term;
       existing.reading = reading;
+      existing.partOfSpeech = partOfSpeech;
       existing.meaning = meaning;
+      existing.example = example;
       existing.notes = notes;
       existing.updatedAt = now;
     } else {
@@ -1981,7 +2277,9 @@
         id: uid(),
         term,
         reading,
+        partOfSpeech,
         meaning,
+        example,
         notes,
         createdAt: now,
         updatedAt: now,
@@ -2004,6 +2302,8 @@
     }
 
     form.reset();
+    syncPosSelect(form);
+    closePosMenus();
     const error = form.querySelector("#formError");
     if (error) error.hidden = true;
     showToast(message);
@@ -2011,13 +2311,15 @@
     if (termInput) termInput.focus();
   }
 
-  function startReview() {
-    const cards = buildDueQueue(state.words, state.reviewDirection);
+  function startSessionWithCards(cards, mode) {
     if (!cards.length) return;
 
     clearToast();
     state.session = {
-      cards,
+      mode,
+      cards: [...cards],
+      baseCards: mode === "practice" ? [...cards] : null,
+      wrongItems: [],
       index: 0,
       answered: false,
       typed: "",
@@ -2028,6 +2330,22 @@
     state.modal = null;
     render();
     window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function startReview() {
+    const cards =
+      state.reviewMode === "practice"
+        ? buildPracticeQueue(state.words, state.reviewDirection)
+        : buildDueQueue(state.words, state.reviewDirection);
+    startSessionWithCards(cards, state.reviewMode);
+  }
+
+  function startPracticeRound(onlyWrong = false) {
+    const session = state.session;
+    if (!session?.complete || session.mode !== "practice") return;
+    const source = onlyWrong ? session.wrongItems : session.baseCards;
+    if (!source?.length) return;
+    startSessionWithCards(shuffleItems(source), "practice");
   }
 
   function closeSession() {
@@ -2122,16 +2440,31 @@
       return;
     }
 
-    const now = Date.now();
-    word.cards[item.direction] = scheduleCard(word.cards[item.direction], rating, now);
-    word.updatedAt = now;
     session.summary[rating] += 1;
-
-    const saved = await persistWords();
-    if (!saved) showToast("复习结果写入失败");
+    if (session.mode === "practice") {
+      if (rating !== "good") {
+        const key = `${item.wordId}:${item.direction}`;
+        const alreadyAdded = session.wrongItems.some(
+          (wrongItem) => `${wrongItem.wordId}:${wrongItem.direction}` === key,
+        );
+        if (!alreadyAdded) session.wrongItems.push(item);
+      }
+    } else {
+      const now = Date.now();
+      word.cards[item.direction] = scheduleCard(word.cards[item.direction], rating, now);
+      word.updatedAt = now;
+      const saved = await persistWords();
+      if (!saved) showToast("复习结果写入失败");
+    }
 
     if (session.index + 1 >= session.cards.length) {
-      state.session = { complete: true, summary: session.summary };
+      state.session = {
+        complete: true,
+        mode: session.mode,
+        summary: session.summary,
+        wrongItems: session.wrongItems,
+        baseCards: session.baseCards,
+      };
     } else {
       session.index += 1;
       session.answered = false;
@@ -2156,7 +2489,7 @@
   function exportBackup() {
     const payload = {
       app: "kotoba",
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       words: state.words,
     };
@@ -2366,13 +2699,22 @@
       return;
     }
 
+    if (!event.target.closest?.("[data-pos-select]")) {
+      closePosMenus();
+    }
+
     const element = event.target.closest?.(
-      "[data-nav], [data-direction], [data-start-review], [data-edit], [data-session-close], [data-grade], [data-open-backup], [data-close-modal], [data-export], [data-trigger-import], [data-open-clear], [data-confirm-clear], [data-open-delete], [data-confirm-delete], [data-confirm-import], [data-open-auth], [data-close-account], [data-auth-mode], [data-sync-now], [data-sign-out]",
+      "[data-nav], [data-review-mode], [data-direction], [data-start-review], [data-edit], [data-session-close], [data-grade], [data-open-backup], [data-close-modal], [data-export], [data-trigger-import], [data-open-clear], [data-confirm-clear], [data-open-delete], [data-confirm-delete], [data-confirm-import], [data-open-auth], [data-close-account], [data-auth-mode], [data-sync-now], [data-sign-out], [data-pos-trigger], [data-practice-wrong], [data-practice-all]",
     );
     if (!element) return;
 
     if (element.hasAttribute("data-nav")) {
       navigate(element.dataset.nav);
+      return;
+    }
+    if (element.hasAttribute("data-review-mode")) {
+      state.reviewMode = element.dataset.reviewMode;
+      render();
       return;
     }
     if (element.hasAttribute("data-direction")) {
@@ -2392,8 +2734,30 @@
       closeSession();
       return;
     }
+    if (element.hasAttribute("data-practice-wrong")) {
+      startPracticeRound(true);
+      return;
+    }
+    if (element.hasAttribute("data-practice-all")) {
+      startPracticeRound(false);
+      return;
+    }
     if (element.hasAttribute("data-grade")) {
       gradeCurrent(element.dataset.grade);
+      return;
+    }
+    if (element.hasAttribute("data-pos-trigger")) {
+      const select = element.closest("[data-pos-select]");
+      const menu = select?.querySelector("[data-pos-menu]");
+      if (!select || !menu) return;
+      if (menu.hidden) {
+        closePosMenus(select);
+        menu.hidden = false;
+        element.setAttribute("aria-expanded", "true");
+      } else {
+        menu.hidden = true;
+        element.setAttribute("aria-expanded", "false");
+      }
       return;
     }
     if (element.hasAttribute("data-open-backup")) {
@@ -2501,6 +2865,10 @@
 
   function handleChange(event) {
     const target = event.target;
+    if (target instanceof HTMLInputElement && target.matches("[data-pos-option]")) {
+      syncPosSelect(target.closest("#wordForm"));
+      return;
+    }
     if (
       target instanceof HTMLInputElement &&
       target.id === "importFile" &&
@@ -2514,6 +2882,10 @@
 
   function handleKeydown(event) {
     if (event.key === "Escape") {
+      if (document.querySelector("[data-pos-menu]:not([hidden])")) {
+        closePosMenus();
+        return;
+      }
       if (state.modal) {
         if (state.modal === "account") closeAccountModal();
         else closeModal();
